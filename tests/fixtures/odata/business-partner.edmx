@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx Version="1.0" xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx">
+  <edmx:DataServices m:DataServiceVersion="2.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+    <Schema Namespace="API_BUSINESS_PARTNER" Alias="Self" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+      <EntityType Name="BusinessPartner">
+        <Key>
+          <PropertyRef Name="BusinessPartner"/>
+        </Key>
+        <Property Name="BusinessPartner" Type="Edm.String" Nullable="false"/>
+        <Property Name="BusinessPartnerName" Type="Edm.String"/>
+        <Property Name="BusinessPartnerCategory" Type="Edm.String"/>
+      </EntityType>
+      <EntityType Name="BusinessPartnerAddress">
+        <Key>
+          <PropertyRef Name="BusinessPartner"/>
+          <PropertyRef Name="AddressID"/>
+        </Key>
+        <Property Name="BusinessPartner" Type="Edm.String" Nullable="false"/>
+        <Property Name="AddressID" Type="Edm.String" Nullable="false"/>
+        <Property Name="CityName" Type="Edm.String"/>
+      </EntityType>
+      <EntityType Name="SalesOrder">
+        <Key>
+          <PropertyRef Name="SalesOrderID"/>
+        </Key>
+        <Property Name="SalesOrderID" Type="Edm.Int32" Nullable="false"/>
+        <Property Name="SalesOrderDate" Type="Edm.DateTime"/>
+        <Property Name="TotalNetAmount" Type="Edm.Decimal"/>
+      </EntityType>
+      <EntityContainer Name="API_BUSINESS_PARTNER_Entities" m:IsDefaultEntityContainer="true">
+        <EntitySet Name="A_BusinessPartner" EntityType="Self.BusinessPartner"/>
+        <EntitySet Name="A_BusinessPartnerAddress" EntityType="Self.BusinessPartnerAddress"/>
+        <EntitySet Name="A_SalesOrder" EntityType="Self.SalesOrder"/>
+        <FunctionImport Name="FindBusinessPartner" ReturnType="Collection(Self.BusinessPartner)" EntitySet="A_BusinessPartner" m:HttpMethod="GET">
+          <Parameter Name="BusinessPartner" Type="Edm.String" Mode="In" Nullable="false"/>
+          <Parameter Name="MaximumRecords" Type="Edm.Int32" Mode="In" Nullable="true"/>
+        </FunctionImport>
+        <FunctionImport Name="CreateBusinessPartner" ReturnType="Self.BusinessPartner" m:HttpMethod="POST">
+          <Parameter Name="BusinessPartnerName" Type="Edm.String" Mode="In" Nullable="false"/>
+        </FunctionImport>
+      </EntityContainer>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>
