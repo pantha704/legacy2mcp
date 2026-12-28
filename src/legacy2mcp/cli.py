@@ -18,6 +18,7 @@ from legacy2mcp.discovery import (
     fhir,
     generate,
     har,
+    odata,
     openapi,
     postman,
     queue_contract,
@@ -336,6 +337,12 @@ def _cmd_discover(args: argparse.Namespace) -> None:
             spec = openapi.load_spec_from_file(args.openapi_file)
             contract = openapi.contract_from_spec(spec, args.openapi_file)
             source_label = args.openapi_file
+        elif getattr(args, "odata_metadata_file", None):
+            contract = odata.contract_from_file(args.odata_metadata_file)
+            source_label = args.odata_metadata_file
+        elif getattr(args, "odata_url", None):
+            contract = odata.contract_from_url(args.odata_url)
+            source_label = contract.source_label
         elif args.fhir_metadata_file:
             contract = fhir.contract_from_file(args.fhir_metadata_file)
             source_label = args.fhir_metadata_file
@@ -364,8 +371,8 @@ def _cmd_discover(args: argparse.Namespace) -> None:
             source_label = f"{args.db_dialect} database"
         else:
             print(
-                "Pass one of --postman-file, --openapi-file, --fhir-metadata-file, --fhir-url, "
-                "--har-file, --queue-config, "
+                "Pass one of --postman-file, --openapi-file, --odata-metadata-file, --odata-url, "
+                "--fhir-metadata-file, --fhir-url, --har-file, --queue-config, "
                 "--webpage-url, --html-file, or --stored-procs (with --db-dialect and --db-dsn-env).",
                 file=sys.stderr,
             )
@@ -524,8 +531,8 @@ def _split_names(value: str | None) -> list[str] | None:
 
 
 def _resolve_source(args: argparse.Namespace, interactive: bool) -> tuple[str, str]:
-    """Return (kind, value): kind is "wsdl" / "rest" / "webpage" / "html_file" / "db" / "github_url" / "local_path" /
-    "from_contract"."""
+    """Return (kind, value): kind is "wsdl" / "rest" / "webpage" / "html_file" / "db" / "github_url" /
+    "local_path" / "odata_metadata" / "from_contract"."""
     if args.wsdl_url:
         return "wsdl", args.wsdl_url
     if args.rest_url:
@@ -540,13 +547,15 @@ def _resolve_source(args: argparse.Namespace, interactive: bool) -> tuple[str, s
         return "github_url", args.github_url
     if args.local_path:
         return "local_path", args.local_path
+    if getattr(args, "odata_metadata", None):
+        return "odata_metadata", args.odata_metadata
     if args.from_contract:
         return "from_contract", args.from_contract
 
     if not interactive:
         print(
             "Pass one of --wsdl-url, --rest-url, --webpage-url, --html-file, --db-dialect, --github-url, "
-            "--local-path, or --from-contract.",
+            "--local-path, --odata-metadata, or --from-contract.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -737,18 +746,44 @@ def _cmd_init(args: argparse.Namespace) -> None:
 
         elif kind == "rest":
             source_label = value
+            used_odata = False
             try:
                 routes = openapi.discover(value)
             except openapi.OpenApiError as exc:
-                print(f"warning: {exc}", file=sys.stderr)
-                routes = []
-            if len(routes) > 200:
+                try:
+                    contract = odata.contract_from_url(value)
+                except ContractError as odata_exc:
+                    print(f"warning: {exc}", file=sys.stderr)
+                    print(f"warning: {odata_exc}", file=sys.stderr)
+                    routes = []
+                else:
+                    if len(contract.operations) > 200:
+                        print(
+                            f"warning: discovered {len(contract.operations)} OData operations. Review and reduce "
+                            "the generated endpoint list before inspect or run; expose only the tools your workflow needs.",
+                            file=sys.stderr,
+                        )
+                    config, todos = classify.build_config_from_contract(contract)
+                    used_odata = True
+            if not used_odata:
+                if len(routes) > 200:
+                    print(
+                        f"warning: discovered {len(routes)} OpenAPI operations. Review and reduce "
+                        "the generated endpoint list before inspect or run; expose only the tools your workflow needs.",
+                        file=sys.stderr,
+                    )
+                config, todos = classify.build_config(ScanResult(routes=routes), base_url=value)
+
+        elif kind == "odata_metadata":
+            source_label = value
+            contract = odata.contract_from_file(value)
+            if len(contract.operations) > 200:
                 print(
-                    f"warning: discovered {len(routes)} OpenAPI operations. Review and reduce "
+                    f"warning: discovered {len(contract.operations)} OData operations. Review and reduce "
                     "the generated endpoint list before inspect or run; expose only the tools your workflow needs.",
                     file=sys.stderr,
                 )
-            config, todos = classify.build_config(ScanResult(routes=routes), base_url=value)
+            config, todos = classify.build_config_from_contract(contract)
 
         elif kind == "webpage":
             source_label = value
@@ -971,6 +1006,22 @@ def main(argv: list[str] | None = None) -> None:
     discover_source_group.add_argument("--postman-file", help="A Postman Collection (v2.1 schema) JSON file.")
     discover_source_group.add_argument("--openapi-file", help="A local OpenAPI/Swagger spec file (JSON or YAML).")
     discover_source_group.add_argument(
+        "--odata-metadata-file",
+        "--odata-metadata",
+        dest="odata_metadata_file",
+        help=(
+            "A saved OData CSDL/EDMX metadata file, for example a $metadata response. Reads only this "
+            "file and makes no network request; emits read-only EntitySet and GET FunctionImport operations."
+        ),
+    )
+    discover_source_group.add_argument(
+        "--odata-url",
+        help=(
+            "An OData service base URL; fetches only [base]/$metadata as application/xml. Unauthenticated, "
+            "follows no redirects, and emits read-only EntitySet and GET FunctionImport operations."
+        ),
+    )
+    discover_source_group.add_argument(
         "--fhir-metadata-file",
         help="A saved FHIR CapabilityStatement JSON file; reads only this file and makes no network request.",
     )
@@ -1183,7 +1234,22 @@ def main(argv: list[str] | None = None) -> None:
     )
     source_group = init_parser.add_mutually_exclusive_group()
     source_group.add_argument("--wsdl-url", help="A live WSDL URL (SOAP service) to point the generated config at directly.")
-    source_group.add_argument("--rest-url", help="A live REST API base URL; tries OpenAPI/Swagger discovery against it.")
+    source_group.add_argument(
+        "--rest-url",
+        help=(
+            "A live REST API base URL; tries OpenAPI/Swagger discovery against it, then unauthenticated "
+            "OData $metadata discovery if no OpenAPI/Swagger document is found."
+        ),
+    )
+    source_group.add_argument(
+        "--odata-metadata",
+        "--odata-metadata-file",
+        dest="odata_metadata",
+        help=(
+            "A saved OData CSDL/EDMX metadata file (for example an authenticated $metadata response). "
+            "Generates a REST config with read-only EntitySet and GET FunctionImport operations."
+        ),
+    )
     source_group.add_argument(
         "--webpage-url",
         help=(

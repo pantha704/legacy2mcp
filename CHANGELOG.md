@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **OData CSDL/EDMX metadata discovery** (#396): `legacy2mcp discover`
+  accepts `--odata-url` (one bounded, no-redirect `[base]/$metadata` request)
+  or `--odata-metadata-file` (offline saved metadata), and `legacy2mcp init`
+  accepts `--odata-metadata` for a direct config. The first slice emits
+  read-only EntitySet list and key-read operations plus GET FunctionImports,
+  with common OData query options. EntitySet writes, ActionImports, non-GET
+  FunctionImports, and OData V4 function imports are skipped and listed in
+  the contract notes. `init --rest-url` falls back to unauthenticated OData
+  `$metadata` when no OpenAPI/Swagger document is found. XML entity
+  declarations are refused, and a saved file leaves `base_url` as a placeholder.
+
 ## [0.12.0] - 2026-12-27
 
 ### Removed

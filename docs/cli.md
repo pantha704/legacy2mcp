@@ -46,7 +46,7 @@ Choice [1-4]:
 | Option | What happens | Needs an LLM key? |
 |---|---|---|
 | **WSDL URL** | Points a `soap` adapter at it directly -- `zeep` introspects the live WSDL at `inspect`/`run` time anyway, so nothing needs scanning up front. | No |
-| **REST API URL** | Tries the common OpenAPI/Swagger spec locations (`/openapi.json`, `/swagger.json`, ...) against that URL and builds the `rest` adapter's endpoint list from the real spec if one's found; an empty scaffold otherwise. | No |
+| **REST API URL** | Tries the common OpenAPI/Swagger spec locations (`/openapi.json`, `/swagger.json`, ...) against that URL, then unauthenticated OData `$metadata` (`<base>/$metadata`), and builds the `rest` adapter's endpoint list from the real document if one is found; an empty scaffold otherwise. | No |
 | **Website** | Crawls same-site pages starting there (`--max-pages`/`--max-depth` bound it, default 25/2) the same way `legacy2mcp discover --webpage-url` does, then goes straight to a config instead of stopping at a `contract.yaml`. Every operation still lands at `confidence: low` / `needs_review: true` in the generated TODOs -- going through `init` skips a file, not the review. | No |
 | **GitHub repo / local path** | Clones (or reads) the repo and statically scans its Python source (AST only, never executed) for a `zeep.Client(...)` call, a SQLAlchemy/Flask-SQLAlchemy model, or Flask/FastAPI routes -- picking `soap`/`db`/`rest` accordingly. | Optional |
 
@@ -67,6 +67,17 @@ An operation's `consumes` overrides the document-wide list. If a body property
 shares a name with a path or query parameter, only the path or query parameter
 is kept because the tool takes one argument per name.
 
+When no OpenAPI/Swagger document is found, `init --rest-url` tries one
+unauthenticated `GET <base>/$metadata` request (no redirects) and emits OData
+read operations if the response is CSDL/EDMX. For authenticated metadata, save
+the `$metadata` response and pass `--odata-metadata` to `init` or
+`--odata-metadata-file` to `discover`. OData discovery is a read-only first
+slice: it emits EntitySet list/get operations and GET FunctionImports, while
+EntitySet writes, ActionImports, and non-GET FunctionImports are skipped and
+listed in the contract notes. See
+[Connect SAP through OData services](connecting/sap-odata.md) for the SAP
+workflow.
+
 FHIR servers use a CapabilityStatement rather than OpenAPI by default. See
 [Connect a FHIR server](connecting/fhir.md) for a tested HAPI FHIR R4 example,
 the current discovery limitation, and a small read-only endpoint allowlist.
@@ -74,7 +85,7 @@ the current discovery limitation, and a small read-only endpoint allowlist.
 For MuleSoft APIs, see [Connect a MuleSoft API](connecting/mulesoft.md) for
 the OpenAPI discovery workflow, RAML limitations, and tested-system details.
 
-For SAP OData services, see [Connect SAP through OData services](connecting/sap-odata.md) for tested sandbox discovery, REST configuration and current authentication limitations.
+For SAP OData services, see [Connect SAP through OData services](connecting/sap-odata.md) for tested sandbox discovery, native `$metadata` import, REST configuration and current authentication limitations.
 
 Salesforce orgs describe their SOAP API in a WSDL generated per org, and publish
 no OpenAPI document at all. See
@@ -161,6 +172,8 @@ legacy2mcp discover --postman-file my-collection.json --out contract.yaml
 legacy2mcp discover --openapi-file spec.yaml --out contract.yaml
 legacy2mcp discover --fhir-url https://fhir.example.com/r4 --out contract.yaml
 legacy2mcp discover --fhir-metadata-file capability-statement.json --out contract.yaml
+legacy2mcp discover --odata-url https://services.example.com/odata --out contract.yaml
+legacy2mcp discover --odata-metadata-file metadata.edmx --out contract.yaml
 legacy2mcp discover --har-file traffic.har --out contract.yaml
 legacy2mcp discover --stored-procs --db-dialect postgres --db-dsn-env LEGACY_DB_DSN --out contract.yaml
 legacy2mcp discover --queue-config queues.yaml --out contract.yaml
@@ -175,6 +188,19 @@ operations are not emitted. Search parameters of type `string`, `token`,
 parameters are omitted and the search operation is marked `needs_review`.
 See [Connect a FHIR server](connecting/fhir.md) for the exact limits and PHI
 guidance.
+
+OData discovery reads a native CSDL/EDMX `$metadata` document instead of an
+OpenAPI export. `--odata-url` fetches only `[base]/$metadata` as
+`application/xml`, without credentials or redirects; the offline
+`--odata-metadata-file` form reads a saved metadata file and makes no network
+request. In this first slice, discovery emits GET EntitySet list and key-read
+operations plus GET FunctionImports. EntitySet writes, ActionImports, and non-GET
+FunctionImports are skipped and listed in the contract notes. Query fields
+include the common OData options (`$top`, `$skip`, `$filter`, `$orderby`,
+`$select`, `$expand`, `$inlinecount`). A saved file has no service base URL;
+set `base_url` after `init --from-contract`. See
+[Connect SAP through OData services](connecting/sap-odata.md) for the SAP
+example.
 
 A website *can* go through `discover --webpage-url` too (see below) if you
 want to review the contract before anything gets built -- `init
@@ -351,8 +377,11 @@ columns: reading a table is not a decision that it's safe to expose.
 # Print the installed legacy2mcp version
 legacy2mcp --version
 
-# Generate a config from a live REST API (tries OpenAPI/Swagger discovery)
+# Generate a config from a live REST API (tries OpenAPI/Swagger discovery, then OData $metadata)
 legacy2mcp init --rest-url "https://api.example.com" --out config.yaml
+
+# Generate a config from a saved OData $metadata (CSDL/EDMX) file
+legacy2mcp init --odata-metadata metadata.edmx --out config.yaml
 
 # Generate a config from a WSDL URL directly -- no scan needed
 legacy2mcp init --wsdl-url "https://service.example.com/Legacy?wsdl" --out config.yaml

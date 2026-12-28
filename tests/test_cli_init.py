@@ -40,6 +40,7 @@ def _args(**overrides) -> argparse.Namespace:
         max_depth=2,
         github_url=None,
         local_path=None,
+        odata_metadata=None,
         from_contract=None,
         github_token_env=None,
         llm_api_key_env=None,
@@ -230,6 +231,140 @@ def test_init_from_rest_url_uses_openapi_discovery(tmp_path, monkeypatch):
     rest_settings = config.adapters[0].rest_settings()
     assert rest_settings.base_url == "https://api.example.com"
     assert rest_settings.endpoints[0].name == "get_widget"
+
+
+def test_init_from_odata_metadata_file_writes_read_only_rest_config(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    out_path = tmp_path / "config.yaml"
+
+    _cmd_init(
+        _args(
+            odata_metadata=str(Path(__file__).parent / "fixtures" / "odata" / "business-partner.edmx"),
+            out=str(out_path),
+        )
+    )
+
+    config = load_config(str(out_path))
+    assert config.adapters[0].type == "rest"
+    rest_settings = config.adapters[0].rest_settings()
+    assert rest_settings.base_url == "REPLACE_ME_BASE_URL"
+    assert rest_settings.accept == "application/json"
+    assert rest_settings.allow_write_operations is False
+    assert {endpoint.name for endpoint in rest_settings.endpoints} == {
+        "odata_list_A_BusinessPartner",
+        "odata_get_A_BusinessPartner",
+        "odata_list_A_BusinessPartnerAddress",
+        "odata_get_A_BusinessPartnerAddress",
+        "odata_list_A_SalesOrder",
+        "odata_get_A_SalesOrder",
+        "odata_call_FindBusinessPartner",
+    }
+
+
+def test_init_rest_url_falls_back_to_unauthenticated_odata_metadata(tmp_path, monkeypatch):
+    import legacy2mcp.cli as cli_module
+    from legacy2mcp.discovery import odata
+
+    def fake_openapi_discover(base_url, timeout=10.0):
+        raise cli_module.openapi.OpenApiError("No OpenAPI/Swagger spec found")
+
+    contract = odata.contract_from_file(
+        str(Path(__file__).parent / "fixtures" / "odata" / "business-partner.edmx")
+    ).model_copy(update={"base_url": "https://odata.example.test/API_BUSINESS_PARTNER"})
+    monkeypatch.setattr(cli_module.openapi, "discover", fake_openapi_discover)
+    monkeypatch.setattr(cli_module.odata, "contract_from_url", lambda url: contract)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    out_path = tmp_path / "config.yaml"
+
+    _cmd_init(_args(rest_url="https://odata.example.test/API_BUSINESS_PARTNER", out=str(out_path)))
+
+    rest_settings = load_config(str(out_path)).adapters[0].rest_settings()
+    assert rest_settings.base_url == "https://odata.example.test/API_BUSINESS_PARTNER"
+    assert {endpoint.name for endpoint in rest_settings.endpoints} == {
+        "odata_list_A_BusinessPartner",
+        "odata_get_A_BusinessPartner",
+        "odata_list_A_BusinessPartnerAddress",
+        "odata_get_A_BusinessPartnerAddress",
+        "odata_list_A_SalesOrder",
+        "odata_get_A_SalesOrder",
+        "odata_call_FindBusinessPartner",
+    }
+
+
+def _large_odata_metadata(path: Path, count: int = 101) -> None:
+    sets = "".join(f'<EntitySet Name="Thing{i}" EntityType="N.Thing"/>' for i in range(count))
+    path.write_text(
+        f"""<edmx:Edmx Version="1.0" xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx">
+          <edmx:DataServices><Schema Namespace="N" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+            <EntityType Name="Thing"><Key><PropertyRef Name="Id"/></Key><Property Name="Id" Type="Edm.Int32"/></EntityType>
+            <EntityContainer Name="C">{sets}</EntityContainer>
+          </Schema></edmx:DataServices>
+        </edmx:Edmx>"""
+    )
+
+
+def test_init_from_odata_metadata_warns_about_large_catalog(tmp_path, monkeypatch, capsys):
+    metadata = tmp_path / "large.edmx"
+    _large_odata_metadata(metadata)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    out_path = tmp_path / "config.yaml"
+
+    _cmd_init(_args(odata_metadata=str(metadata), out=str(out_path)))
+
+    err = capsys.readouterr().err
+    assert "discovered 202 OData operations" in err
+    assert "Review and reduce" in err
+    assert len(load_config(str(out_path)).adapters[0].rest_settings().endpoints) == 202
+
+
+def test_init_rest_url_warns_about_large_odata_fallback_catalog(tmp_path, monkeypatch, capsys):
+    import legacy2mcp.cli as cli_module
+    from legacy2mcp.discovery import odata
+
+    metadata = tmp_path / "large.edmx"
+    _large_odata_metadata(metadata)
+    contract = odata.contract_from_file(str(metadata)).model_copy(
+        update={"base_url": "https://odata.example.test/service"}
+    )
+    monkeypatch.setattr(
+        cli_module.openapi,
+        "discover",
+        lambda base_url, timeout=10.0: (_ for _ in ()).throw(cli_module.openapi.OpenApiError("missing")),
+    )
+    monkeypatch.setattr(cli_module.odata, "contract_from_url", lambda url: contract)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    out_path = tmp_path / "config.yaml"
+
+    _cmd_init(_args(rest_url="https://odata.example.test/service", out=str(out_path)))
+
+    err = capsys.readouterr().err
+    assert "discovered 202 OData operations" in err
+    assert "Review and reduce" in err
+
+
+def test_init_rest_url_reports_both_discovery_failures_and_writes_empty_scaffold(
+    tmp_path, monkeypatch, capsys
+):
+    import legacy2mcp.cli as cli_module
+    from legacy2mcp.discovery.contract import ContractError
+
+    def fake_openapi_discover(base_url, timeout=10.0):
+        raise cli_module.openapi.OpenApiError("No OpenAPI/Swagger spec found")
+
+    def fake_odata_lookup(url):
+        raise ContractError("OData metadata request returned HTTP 401")
+
+    monkeypatch.setattr(cli_module.openapi, "discover", fake_openapi_discover)
+    monkeypatch.setattr(cli_module.odata, "contract_from_url", fake_odata_lookup)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    out_path = tmp_path / "config.yaml"
+
+    _cmd_init(_args(rest_url="https://odata.example.test/API_BUSINESS_PARTNER", out=str(out_path)))
+
+    err = capsys.readouterr().err
+    assert "No OpenAPI/Swagger spec found" in err
+    assert "HTTP 401" in err
+    assert load_config(str(out_path)).adapters[0].rest_settings().endpoints == []
 
 
 @pytest.mark.parametrize("count,warns", [(200, False), (201, True)])

@@ -2,9 +2,11 @@
 
 SAP S/4HANA and SAP Gateway expose business objects through OData
 services. legacy2mcp can import an OpenAPI specification exported
-from SAP Business Accelerator Hub using its existing REST adapter.
+from SAP Business Accelerator Hub, or read the service's native
+CSDL/EDMX `$metadata` without an OpenAPI export, using its existing
+REST adapter.
 
-This guide describes the tested discovery workflow and its current
+This guide describes the tested OpenAPI discovery workflow and its current
 authentication and metadata limitations.
 
 ## Tested system
@@ -249,8 +251,33 @@ legacy2mcp init \
 No OpenAPI or Swagger document was discovered at the probed paths.
 The resulting configuration contained zero operations.
 
-Import the official OpenAPI file instead. Native CSDL/EDMX discovery
-is tracked in [#396](https://github.com/OWASP/legacy2mcp/issues/396).
+legacy2mcp also supports native CSDL/EDMX metadata discovery without an
+OpenAPI export. Save the authenticated `$metadata` response, then point
+`init` at that file:
+
+```bash
+legacy2mcp init \
+  --odata-metadata API_BUSINESS_PARTNER.edmx \
+  --out odata-config.yaml \
+  --no-html-report \
+  --no-chat
+# Set adapters[0].config.base_url to the service root before running.
+```
+
+To write a reviewable contract first, use
+`legacy2mcp discover --odata-metadata-file API_BUSINESS_PARTNER.edmx --out contract.yaml`
+followed by `legacy2mcp init --from-contract contract.yaml --out config.yaml`.
+
+This first OData discovery slice emits read-only EntitySet list and key-read
+operations and GET FunctionImports. EntitySet writes, ActionImports, and non-GET
+FunctionImports are skipped and listed in the contract notes. A saved metadata
+file does not identify the service base URL, so set `base_url` after generation.
+`init --rest-url` also probes an unauthenticated `$metadata` endpoint when no
+OpenAPI/Swagger document is found; SAP's APIKey-protected metadata needs the
+saved-file workflow until custom API key authentication (#395) lands.
+
+The SAP sandbox test above used the OpenAPI export and did not exercise native
+metadata discovery against the authenticated SAP endpoint.
 
 ## Gotchas
 

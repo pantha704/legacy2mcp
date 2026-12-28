@@ -16,6 +16,8 @@ def _args(**overrides) -> argparse.Namespace:
         postman_file=None,
         har_file=None,
         openapi_file=None,
+        odata_metadata_file=None,
+        odata_url=None,
         fhir_metadata_file=None,
         fhir_url=None,
         queue_config=None,
@@ -287,6 +289,89 @@ def test_discover_html_file_and_webpage_url_are_mutually_exclusive(monkeypatch, 
 
 
 FHIR_FIXTURE = Path(__file__).parent / "fixtures" / "fhir" / "capability-statement-r4.json"
+ODATA_FIXTURE = Path(__file__).parent / "fixtures" / "odata" / "business-partner.edmx"
+
+
+def test_discover_odata_metadata_file_writes_read_only_contract(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    contract_path = tmp_path / "contract.yaml"
+
+    _cmd_discover(
+        _args(
+            odata_metadata_file=str(ODATA_FIXTURE),
+            max_pages=None,
+            max_depth=None,
+            out=str(contract_path),
+            no_chat=True,
+        )
+    )
+
+    contract = load_contract(str(contract_path))
+    assert contract.accept == "application/json"
+    assert {operation.name for operation in contract.operations} == {
+        "odata_list_A_BusinessPartner",
+        "odata_get_A_BusinessPartner",
+        "odata_list_A_BusinessPartnerAddress",
+        "odata_get_A_BusinessPartnerAddress",
+        "odata_list_A_SalesOrder",
+        "odata_get_A_SalesOrder",
+        "odata_call_FindBusinessPartner",
+    }
+    assert all(operation.side_effect == "read" for operation in contract.operations)
+
+
+def test_discover_odata_url_writes_contract_with_base_url(tmp_path, monkeypatch):
+    class _Response:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def iter_content(self, chunk_size):
+            yield ODATA_FIXTURE.read_bytes()
+
+    calls = []
+    monkeypatch.setattr("requests.get", lambda url, **kwargs: calls.append(url) or _Response())
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    contract_path = tmp_path / "contract.yaml"
+
+    _cmd_discover(
+        _args(
+            odata_url="https://odata.example.test/API_BUSINESS_PARTNER",
+            max_pages=None,
+            max_depth=None,
+            out=str(contract_path),
+            no_chat=True,
+        )
+    )
+
+    assert calls == ["https://odata.example.test/API_BUSINESS_PARTNER/$metadata"]
+    contract = load_contract(str(contract_path))
+    assert contract.base_url == "https://odata.example.test/API_BUSINESS_PARTNER"
+
+
+def test_odata_sources_are_mutually_exclusive(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "legacy2mcp",
+            "discover",
+            "--odata-metadata-file",
+            str(ODATA_FIXTURE),
+            "--odata-url",
+            "https://odata.example.test/service",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_module.main()
+
+    assert excinfo.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
 
 
 def test_discover_fhir_metadata_file_writes_reviewed_contract(tmp_path, monkeypatch):
